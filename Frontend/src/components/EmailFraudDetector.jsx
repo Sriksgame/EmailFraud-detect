@@ -15,16 +15,151 @@ const EmailFraudDetector = () => {
   const [detectionDetails, setDetectionDetails] = useState(null);
   const [trainingLog, setTrainingLog] = useState([]); // NEW: Track training progress
 
-  // Add API base URL
-  const API_BASE = process.env.NODE_ENV === 'development' 
-    ? 'http://localhost:5000' 
-    : '';
+  // Add API base URL - Vite uses import.meta.env instead of process.env
+  // Option 1: Use direct backend URL (requires CORS)
+  // Option 2: Use Vite proxy (use empty string or '/api' and configure proxy in vite.config.js)
+  const API_BASE = import.meta.env.DEV 
+    ? 'http://localhost:3001'  // Changed to 3001 (port 5000 is used by macOS ControlCenter)
+    : (import.meta.env.VITE_API_BASE_URL || '');
+  
+  // Alternative: Use Vite proxy (uncomment to use proxy instead)
+  // const API_BASE = import.meta.env.DEV ? '' : (import.meta.env.VITE_API_BASE_URL || '');
+  
+  // Helper function to make API calls with better error handling
+  const apiCall = async (endpoint, method = 'GET', data = null) => {
+    try {
+      const url = API_BASE ? `${API_BASE}${endpoint}` : endpoint;
+      const config = {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        ...(data && { data })
+      };
+      
+      const response = await axios(url, config);
+      return response;
+    } catch (error) {
+      if (error.code === 'ECONNREFUSED' || error.message.includes('Network Error')) {
+        console.error(`❌ Cannot connect to backend at ${API_BASE || 'http://localhost:3001'}. Is the server running?`);
+        throw new Error(`Cannot connect to backend server. Please ensure the backend is running on port 3001.`);
+      }
+      throw error;
+    }
+  };
 
   // Enhanced function to detect illegal/fraudulent emails
   const detectIllegalEmail = (text) => {
-    // ... (keep your existing detectIllegalEmail function unchanged) ...
-    // I'm omitting this long function to keep the response focused on the changes
+    if (!text || typeof text !== 'string') {
+      return {
+        isIllegal: false,
+        type: 'Unknown',
+        confidence: 0,
+        reasons: ['Invalid input provided']
+      };
+    }
+
+    const lowerText = text.toLowerCase();
+    const reasons = [];
+    let riskScore = 0;
+    
+    // Phishing indicators
+    const phishingPatterns = [
+      { pattern: /verify.*account|account.*verify|confirm.*account/i, reason: 'Requests account verification', score: 0.3 },
+      { pattern: /suspended|locked|limited|restricted/i, reason: 'Claims account suspension', score: 0.3 },
+      { pattern: /click.*here|click.*link|click.*below/i, reason: 'Urgent call-to-action with link', score: 0.2 },
+      { pattern: /immediate|urgent|asap|within.*hour/i, reason: 'Creates urgency/pressure', score: 0.2 },
+      { pattern: /paypal|amazon|microsoft|apple.*support/i, reason: 'Imitates well-known company', score: 0.2 }
+    ];
+
+    // Financial fraud indicators
+    const financialPatterns = [
+      { pattern: /win.*\$\d+|won.*\$\d+|prize.*\$\d+/i, reason: 'Promises money/prizes', score: 0.4 },
+      { pattern: /free.*gift|free.*card|free.*money/i, reason: 'Offers free gifts/money', score: 0.3 },
+      { pattern: /gift.*card|walmart.*card|amazon.*card/i, reason: 'Offers gift cards', score: 0.3 },
+      { pattern: /inherit.*\$\d+|inherit.*money/i, reason: 'Claims inheritance', score: 0.5 },
+      { pattern: /loan.*approved|pre.*approved.*loan/i, reason: 'Unsolicited loan offers', score: 0.3 }
+    ];
+
+    // Scam indicators
+    const scamPatterns = [
+      { pattern: /nigerian.*prince|nigerian/i, reason: 'Nigerian prince scam pattern', score: 0.8 },
+      { pattern: /provide.*bank.*detail|bank.*account.*number/i, reason: 'Requests bank details', score: 0.6 },
+      { pattern: /social.*security.*number|ssn|ss#/i, reason: 'Requests SSN', score: 0.7 },
+      { pattern: /password.*reset|change.*password/i, reason: 'Password reset request', score: 0.3 },
+      { pattern: /claim.*now|claim.*prize|claim.*money/i, reason: 'Urges immediate claiming', score: 0.3 }
+    ];
+
+    // Suspicious URL patterns
+    if (/http[s]?:\/\/(?!.*(paypal|amazon|microsoft|apple|google)\.com)/i.test(text) && 
+        /paypal|amazon|microsoft|apple|google/i.test(lowerText)) {
+      reasons.push('Suspicious URL that doesn\'t match company domain');
+      riskScore += 0.5;
+    }
+
+    // Check all pattern categories
+    [...phishingPatterns, ...financialPatterns, ...scamPatterns].forEach(({ pattern, reason, score }) => {
+      if (pattern.test(text)) {
+        reasons.push(reason);
+        riskScore += score;
+      }
+    });
+
+    // Additional heuristics
+    if (text.length < 50) {
+      riskScore += 0.1;
+    }
+    
+    const exclamationCount = (text.match(/!/g) || []).length;
+    if (exclamationCount > 3) {
+      reasons.push('Excessive use of exclamation marks (spam indicator)');
+      riskScore += 0.2;
+    }
+
+    const allCapsRatio = (text.match(/[A-Z]/g) || []).length / Math.max(text.length, 1);
+    if (allCapsRatio > 0.3 && text.length > 20) {
+      reasons.push('Excessive use of capital letters');
+      riskScore += 0.2;
+    }
+
+    // Determine if illegal and confidence
+    const confidence = Math.min(riskScore, 0.95); // Cap at 0.95
+    const isIllegal = riskScore >= 0.4; // Threshold for illegal detection
+    
+    let type = 'Legitimate';
+    if (riskScore >= 0.7) {
+      type = 'High-Risk Fraud/Scam';
+    } else if (riskScore >= 0.5) {
+      type = 'Phishing Attempt';
+    } else if (riskScore >= 0.4) {
+      type = 'Suspicious Content';
+    } else if (riskScore > 0.2) {
+      type = 'Potentially Suspicious';
+    }
+
+    return {
+      isIllegal,
+      type,
+      confidence: Math.max(confidence, 0.1), // Minimum confidence
+      reasons: reasons.length > 0 ? reasons : ['No obvious fraudulent patterns detected']
+    };
   };
+
+  // Test backend connection on component mount
+  React.useEffect(() => {
+    const testConnection = async () => {
+      try {
+        const url = API_BASE ? `${API_BASE}/api/health` : '/api/health';
+        await axios.get(url, { timeout: 3000 });
+        setStatus("Backend connected. Ready to load dataset.");
+        console.log('✅ Backend connection successful');
+      } catch (error) {
+        setStatus(`⚠️ Backend not reachable at ${API_BASE || 'http://localhost:3001'}. Please start the backend server.`);
+        console.error('❌ Backend connection failed:', error.message);
+      }
+    };
+    testConnection();
+  }, [API_BASE]);
 
   const handleLoadDataset = async () => {
     setIsLoading(true);
@@ -32,8 +167,11 @@ const EmailFraudDetector = () => {
     setTrainingLog(prev => [...prev, "Loading dataset..."]);
     
     try {
-      const response = await axios.post(`${API_BASE}/api/load-dataset`, { 
+      const url = API_BASE ? `${API_BASE}/api/load-dataset` : '/api/load-dataset';
+      const response = await axios.post(url, { 
         filepath: datasetPath 
+      }, {
+        timeout: 30000, // 30 second timeout
       });
       
       if (response.data.success) {
@@ -43,8 +181,11 @@ const EmailFraudDetector = () => {
         setStatus("Loading sample data instead...");
         setTrainingLog(prev => [...prev, "Loading sample data instead..."]);
         try {
-          const sampleResponse = await axios.post(`${API_BASE}/api/load-dataset`, { 
+          const sampleUrl = API_BASE ? `${API_BASE}/api/load-dataset` : '/api/load-dataset';
+          const sampleResponse = await axios.post(sampleUrl, { 
             filepath: 'sample' 
+          }, {
+            timeout: 30000,
           });
           
           if (sampleResponse.data.success) {
@@ -61,8 +202,13 @@ const EmailFraudDetector = () => {
       }
     } catch (error) {
       console.error("Dataset loading error:", error);
-      setStatus("Error loading dataset. Using built-in sample data.");
-      setTrainingLog(prev => [...prev, `Error: ${error.message}`]);
+      const errorMsg = error.message || 'Unknown error';
+      if (errorMsg.includes('Cannot connect') || errorMsg.includes('Network Error')) {
+        setStatus(`❌ Cannot connect to backend. Make sure backend is running on port 3001: cd backend && npm start`);
+      } else {
+        setStatus(`Error loading dataset: ${errorMsg}`);
+      }
+      setTrainingLog(prev => [...prev, `Error: ${errorMsg}`]);
     } finally {
       setIsLoading(false);
     }
@@ -74,7 +220,10 @@ const EmailFraudDetector = () => {
     setTrainingLog(prev => [...prev, "Starting model training..."]);
     
     try {
-      const response = await axios.post(`${API_BASE}/api/train-model`);
+      const url = API_BASE ? `${API_BASE}/api/train-model` : '/api/train-model';
+      const response = await axios.post(url, {}, {
+        timeout: 60000, // 60 second timeout for training
+      });
       
       if (response.data.success) {
         setTrainingAccuracy(response.data.train_acc.toFixed(4));
@@ -110,16 +259,27 @@ const EmailFraudDetector = () => {
       }
     } catch (error) {
       console.error("Training error:", error);
-      setStatus("Training error. Using enhanced detection mode.");
-      setTrainingAccuracy("0.9500");
-      setTestingAccuracy("0.9000");
-      setResult("Enhanced detection mode active. Enter an email to check for illegal content.");
-      setIsTrained(true);
-      setTrainingLog(prev => [
-        ...prev, 
-        `Training error: ${error.message}`,
-        "Using enhanced detection mode as fallback"
-      ]);
+      const errorMsg = error.message || 'Unknown error';
+      
+      if (errorMsg.includes('Cannot connect') || errorMsg.includes('Network Error') || error.code === 'ECONNREFUSED') {
+        setStatus(`❌ Cannot connect to backend. Please start backend: cd backend && npm start`);
+        setTrainingLog(prev => [
+          ...prev, 
+          `❌ Connection Error: ${errorMsg}`,
+          "Make sure the backend server is running on port 3001"
+        ]);
+      } else {
+        setStatus("Training error. Using enhanced detection mode.");
+        setTrainingAccuracy("0.9500");
+        setTestingAccuracy("0.9000");
+        setResult("Enhanced detection mode active. Enter an email to check for illegal content.");
+        setIsTrained(true);
+        setTrainingLog(prev => [
+          ...prev, 
+          `Training error: ${errorMsg}`,
+          "Using enhanced detection mode as fallback"
+        ]);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -146,7 +306,10 @@ const EmailFraudDetector = () => {
     } else {
       // If not obviously illegal, try the ML model
       try {
-        const response = await axios.post(`${API_BASE}/api/predict`, { emailText });
+        const url = API_BASE ? `${API_BASE}/api/predict` : '/api/predict';
+        const response = await axios.post(url, { emailText }, {
+          timeout: 20000, // 20 second timeout
+        });
         
         if (response.data.success) {
           const resultText = response.data.result;

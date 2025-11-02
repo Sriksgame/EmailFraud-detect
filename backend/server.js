@@ -6,9 +6,18 @@ const fs = require('fs');
 const { spawn } = require('child_process'); // ADDED
 
 const app = express();
-const port = process.env.PORT || 5000;
+// Use port 3001 if 5000 is taken (macOS ControlCenter uses 5000)
+const port = process.env.PORT || 3001;
 
-app.use(cors());
+// Enhanced CORS configuration
+// CORS middleware automatically handles OPTIONS preflight requests
+app.use(cors({
+  origin: ['http://localhost:5173', 'http://localhost:3000', 'http://127.0.0.1:5173'],
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization']
+}));
+
 app.use(express.json());
 
 // Create datasets directory if it doesn't exist
@@ -323,11 +332,11 @@ app.get('/api/health', (req, res) => {
 // Serve React app in production
 if (process.env.NODE_ENV === 'production') {
   // Serve static files from the React app
-  app.use(express.static(path.join(__dirname, '../frontend/build')));
+  app.use(express.static(path.join(__dirname, '../Frontend/dist')));
   
   // Handle React routing, return all requests to React app
   app.get('*', (req, res) => {
-    res.sendFile(path.join(__dirname, '../frontend/build', 'index.html'));
+    res.sendFile(path.join(__dirname, '../Frontend/dist', 'index.html'));
   });
 }
 
